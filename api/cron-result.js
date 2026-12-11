@@ -80,12 +80,10 @@ export default async function handler(req, res) {
                 .filter(Boolean);
         }
 
-        const combinedBlockedList = [
-            ...extractKeys(allSnap),
-            ...extractKeys(aSnap),
-            ...extractKeys(bSnap),
-            ...extractKeys(cSnap)
-        ];
+        const blockedListALL = extractKeys(allSnap);
+        const blockedListA = extractKeys(aSnap);
+        const blockedListB = extractKeys(bSnap);
+        const blockedListC = extractKeys(cSnap);
 
         function getPermutations(numStr) {
             let clean = String(numStr || '').replace(/\D/g, '').trim();
@@ -128,11 +126,8 @@ export default async function handler(req, res) {
             return false;
         }
 
-        function isNumberBlocked(numStr) {
-            const cleanNum = String(numStr).replace(/\D/g, '').padStart(3, '0').slice(-3);
-            const candidatePerms = getPermutations(cleanNum);
-
-            return combinedBlockedList.some(raw => {
+        function isListBlockingNumber(cleanNum, candidatePerms, list) {
+            return list.some(raw => {
                 const blockedPerms = getPermutations(raw);
                 return blockedPerms.some(bPerm => {
                     if (bPerm.length === 3) {
@@ -143,7 +138,19 @@ export default async function handler(req, res) {
             });
         }
 
-        function generateValidNumber() {
+        function isNumberBlocked(numStr, col) {
+            const cleanNum = String(numStr).replace(/\D/g, '').padStart(3, '0').slice(-3);
+            const candidatePerms = getPermutations(cleanNum);
+
+            if (isListBlockingNumber(cleanNum, candidatePerms, blockedListALL)) return true;
+            if (col === 'A' && isListBlockingNumber(cleanNum, candidatePerms, blockedListA)) return true;
+            if (col === 'B' && isListBlockingNumber(cleanNum, candidatePerms, blockedListB)) return true;
+            if (col === 'C' && isListBlockingNumber(cleanNum, candidatePerms, blockedListC)) return true;
+
+            return false;
+        }
+
+        function generateValidNumber(col) {
             let numStr = '000';
             let attempts = 0;
 
@@ -151,12 +158,12 @@ export default async function handler(req, res) {
                 let randNum = Math.floor(Math.random() * 1000);
                 numStr = String(randNum).padStart(3, '0');
                 attempts++;
-            } while (isNumberBlocked(numStr) && attempts < 2000);
+            } while (isNumberBlocked(numStr, col) && attempts < 2000);
 
-            if (isNumberBlocked(numStr)) {
+            if (isNumberBlocked(numStr, col)) {
                 for (let n = 0; n < 1000; n++) {
                     let candidate = String(n).padStart(3, '0');
-                    if (!isNumberBlocked(candidate)) {
+                    if (!isNumberBlocked(candidate, col)) {
                         return candidate;
                     }
                 }
@@ -171,9 +178,9 @@ export default async function handler(req, res) {
         if (!existingData || !existingData.A) {
             const hasValidOverride =
                 overrideSnap &&
-                overrideSnap.A &&
-                overrideSnap.B &&
-                overrideSnap.C;
+                overrideSnap.A !== undefined && overrideSnap.A !== null && String(overrideSnap.A).trim() !== '' &&
+                overrideSnap.B !== undefined && overrideSnap.B !== null && String(overrideSnap.B).trim() !== '' &&
+                overrideSnap.C !== undefined && overrideSnap.C !== null && String(overrideSnap.C).trim() !== '';
 
             if (hasValidOverride) {
                 const ovA = String(overrideSnap.A).replace(/\D/g, '').padStart(3, '0').slice(-3);
@@ -191,9 +198,9 @@ export default async function handler(req, res) {
                 usedOverride = true;
             } else {
                 finalResultData = {
-                    A: generateValidNumber(),
-                    B: generateValidNumber(),
-                    C: generateValidNumber(),
+                    A: generateValidNumber('A'),
+                    B: generateValidNumber('B'),
+                    C: generateValidNumber('C'),
                     timestamp: new Date().toISOString()
                 };
             }
@@ -211,6 +218,9 @@ export default async function handler(req, res) {
             }
         }
 
+        const totalBlockedCount =
+            blockedListALL.length + blockedListA.length + blockedListB.length + blockedListC.length;
+
         return res.status(200).json({
             success: true,
             message: usedOverride
@@ -218,7 +228,7 @@ export default async function handler(req, res) {
                 : "Result generated and synced successfully at exact time.",
             slot: activeSlot,
             usedOverride,
-            blockedCount: combinedBlockedList.length,
+            blockedCount: totalBlockedCount,
             data: finalResultData
         });
 

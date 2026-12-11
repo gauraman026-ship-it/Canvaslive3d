@@ -11,7 +11,10 @@ export default async function handler(req, res) {
         const dbURL = "https://canvas-live-result-default-rtdb.firebaseio.com";
 
         const now = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" }));
-        const todayStr = now.toISOString().split('T')[0];
+        const yyyy = now.getFullYear();
+        const mm = String(now.getMonth() + 1).padStart(2, '0');
+        const dd = String(now.getDate()).padStart(2, '0');
+        const todayStr = `${yyyy}-${mm}-${dd}`;
 
         let currentHour = now.getHours();
         let currentMinute = now.getMinutes();
@@ -31,7 +34,6 @@ export default async function handler(req, res) {
             }
         }
 
-        // Buffer lagaya hai taaki 1-2 minute pehle cron chalne par bhi agla sahi slot pakad le
         let checkTime = new Date(now.getTime() + 120000);
 
         let activeSlot = slots[0];
@@ -62,12 +64,12 @@ export default async function handler(req, res) {
             });
         }
 
-        // Firebase se ALL, A, B, C teeno/charon block lists fetch karein
-        const [allSnap, aSnap, bSnap, cSnap] = await Promise.all([
+        const [allSnap, aSnap, bSnap, cSnap, overrideSnap] = await Promise.all([
             fetch(`${dbURL}/blocked_numbers_ALL.json`).then(r => r.json()).catch(() => null),
             fetch(`${dbURL}/blocked_numbers_A.json`).then(r => r.json()).catch(() => null),
             fetch(`${dbURL}/blocked_numbers_B.json`).then(r => r.json()).catch(() => null),
-            fetch(`${dbURL}/blocked_numbers_C.json`).then(r => r.json()).catch(() => null)
+            fetch(`${dbURL}/blocked_numbers_C.json`).then(r => r.json()).catch(() => null),
+            fetch(`${dbURL}/pending_override.json`).then(r => r.json()).catch(() => null)
         ]);
 
         function extractKeys(obj) {
@@ -78,7 +80,6 @@ export default async function handler(req, res) {
                 .filter(Boolean);
         }
 
-        // Kisi bhi block list mein daala gaya number ABC teeno mein block hoga
         const combinedBlockedList = [
             ...extractKeys(allSnap),
             ...extractKeys(aSnap),
@@ -165,25 +166,58 @@ export default async function handler(req, res) {
         }
 
         let finalResultData = existingData;
+        let usedOverride = false;
+
         if (!existingData || !existingData.A) {
-            finalResultData = {
-                A: generateValidNumber(),
-                B: generateValidNumber(),
-                C: generateValidNumber(),
-                timestamp: new Date().toISOString()
-            };
+            const hasValidOverride =
+                overrideSnap &&
+                overrideSnap.A &&
+                overrideSnap.B &&
+                overrideSnap.C;
+
+            if (hasValidOverride) {
+                const ovA = String(overrideSnap.A).replace(/\D/g, '').padStart(3, '0').slice(-3);
+                const ovB = String(overrideSnap.B).replace(/\D/g, '').padStart(3, '0').slice(-3);
+                const ovC = String(overrideSnap.C).replace(/\D/g, '').padStart(3, '0').slice(-3);
+
+                // Fix override set kiya gaya hai to blocked list hataye bina bhi yahi number aayega
+                finalResultData = {
+                    A: ovA,
+                    B: ovB,
+                    C: ovC,
+                    manualOverride: true,
+                    timestamp: new Date().toISOString()
+                };
+                usedOverride = true;
+            } else {
+                finalResultData = {
+                    A: generateValidNumber(),
+                    B: generateValidNumber(),
+                    C: generateValidNumber(),
+                    timestamp: new Date().toISOString()
+                };
+            }
 
             await fetch(`${dbURL}/results/${todayStr}/${encodeURIComponent(activeSlot)}.json`, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(finalResultData)
             });
+
+            if (usedOverride) {
+                await fetch(`${dbURL}/pending_override.json`, {
+                    method: 'DELETE'
+                }).catch(() => {});
+            }
         }
 
         return res.status(200).json({
             success: true,
-            message: "Result generated and synced successfully at exact time.",
+            message: usedOverride
+                ? "Fix override result generated and synced successfully."
+                : "Result generated and synced successfully at exact time.",
             slot: activeSlot,
+            usedOverride,
             blockedCount: combinedBlockedList.length,
             data: finalResultData
         });

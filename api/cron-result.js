@@ -8,7 +8,7 @@ export default async function handler(req, res) {
     }
 
     try {
-        const dbURL = "https://canvas-live-result-default-rtdb.firebaseio.com/";
+        const dbURL = "https://canvas-live-result-default-rtdb.firebaseio.com";
 
         const now = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" }));
         const todayStr = now.toISOString().split('T')[0];
@@ -31,7 +31,7 @@ export default async function handler(req, res) {
             }
         }
 
-        // Buffer lagaya hai taaki 1 minute pehle cron chalne par bhi agla sahi slot pakad le
+        // Buffer lagaya hai taaki 1-2 minute pehle cron chalne par bhi agla sahi slot pakad le
         let checkTime = new Date(now.getTime() + 120000);
 
         let activeSlot = slots[0];
@@ -51,7 +51,7 @@ export default async function handler(req, res) {
             }
         }
 
-        const checkRes = await fetch(`${dbURL}/results/${todayStr}/${activeSlot}.json`);
+        const checkRes = await fetch(`${dbURL}/results/${todayStr}/${encodeURIComponent(activeSlot)}.json`);
         const existingData = await checkRes.json();
 
         if (existingData && existingData.manualOverride) {
@@ -62,18 +62,105 @@ export default async function handler(req, res) {
             });
         }
 
-        const blockedRes = await fetch(`${dbURL}/blocked_numbers.json`);
-        const blockedData = await blockedRes.json();
-        const blockedList = blockedData ? Object.keys(blockedData) : [];
+        // Firebase se ALL, A, B, C teeno/charon block lists fetch karein
+        const [allSnap, aSnap, bSnap, cSnap] = await Promise.all([
+            fetch(`${dbURL}/blocked_numbers_ALL.json`).then(r => r.json()).catch(() => null),
+            fetch(`${dbURL}/blocked_numbers_A.json`).then(r => r.json()).catch(() => null),
+            fetch(`${dbURL}/blocked_numbers_B.json`).then(r => r.json()).catch(() => null),
+            fetch(`${dbURL}/blocked_numbers_C.json`).then(r => r.json()).catch(() => null)
+        ]);
+
+        function extractKeys(obj) {
+            if (!obj || typeof obj !== 'object') return [];
+            return Object.keys(obj)
+                .filter(k => obj[k] !== null && obj[k] !== false)
+                .map(k => String(k).replace(/\D/g, '').trim())
+                .filter(Boolean);
+        }
+
+        // Kisi bhi block list mein daala gaya number ABC teeno mein block hoga
+        const combinedBlockedList = [
+            ...extractKeys(allSnap),
+            ...extractKeys(aSnap),
+            ...extractKeys(bSnap),
+            ...extractKeys(cSnap)
+        ];
+
+        function getPermutations(numStr) {
+            let clean = String(numStr || '').replace(/\D/g, '').trim();
+            let results = new Set();
+            if (!clean) return [];
+
+            if (clean.length === 1) {
+                results.add(clean);
+            } else if (clean.length === 2) {
+                results.add(clean);
+                results.add(clean[1] + clean[0]);
+            } else {
+                let arr = clean.slice(0, 3).split('');
+                function permute(a, m = []) {
+                    if (a.length === 0) {
+                        results.add(m.join(''));
+                    } else {
+                        for (let i = 0; i < a.length; i++) {
+                            let curr = a.slice();
+                            let next = curr.splice(i, 1);
+                            permute(curr, m.concat(next));
+                        }
+                    }
+                }
+                permute(arr);
+            }
+            return Array.from(results);
+        }
+
+        function matchesSingleRule(cleanNum, rule) {
+            if (!rule) return false;
+            if (rule.length === 3) return cleanNum === rule;
+            if (rule.length === 1) return cleanNum.includes(rule);
+            if (rule.length === 2) {
+                let d1 = rule[0], d2 = rule[1];
+                if (cleanNum.startsWith(rule) || cleanNum.startsWith(d2 + d1)) return true;
+                if (cleanNum.endsWith(rule) || cleanNum.endsWith(d2 + d1)) return true;
+                if ((cleanNum[0] === d1 && cleanNum[2] === d2) || (cleanNum[0] === d2 && cleanNum[2] === d1)) return true;
+            }
+            return false;
+        }
+
+        function isNumberBlocked(numStr) {
+            const cleanNum = String(numStr).replace(/\D/g, '').padStart(3, '0').slice(-3);
+            const candidatePerms = getPermutations(cleanNum);
+
+            return combinedBlockedList.some(raw => {
+                const blockedPerms = getPermutations(raw);
+                return blockedPerms.some(bPerm => {
+                    if (bPerm.length === 3) {
+                        return candidatePerms.includes(bPerm);
+                    }
+                    return matchesSingleRule(cleanNum, bPerm);
+                });
+            });
+        }
 
         function generateValidNumber() {
-            let numStr;
+            let numStr = '000';
             let attempts = 0;
+
             do {
                 let randNum = Math.floor(Math.random() * 1000);
                 numStr = String(randNum).padStart(3, '0');
                 attempts++;
-            } while (blockedList.includes(numStr) && attempts < 50);
+            } while (isNumberBlocked(numStr) && attempts < 2000);
+
+            if (isNumberBlocked(numStr)) {
+                for (let n = 0; n < 1000; n++) {
+                    let candidate = String(n).padStart(3, '0');
+                    if (!isNumberBlocked(candidate)) {
+                        return candidate;
+                    }
+                }
+            }
+
             return numStr;
         }
 
@@ -86,7 +173,7 @@ export default async function handler(req, res) {
                 timestamp: new Date().toISOString()
             };
 
-            await fetch(`${dbURL}/results/${todayStr}/${activeSlot}.json`, {
+            await fetch(`${dbURL}/results/${todayStr}/${encodeURIComponent(activeSlot)}.json`, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(finalResultData)
@@ -97,6 +184,7 @@ export default async function handler(req, res) {
             success: true,
             message: "Result generated and synced successfully at exact time.",
             slot: activeSlot,
+            blockedCount: combinedBlockedList.length,
             data: finalResultData
         });
 
